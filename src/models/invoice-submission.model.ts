@@ -120,6 +120,9 @@ const invoicePayloadSchema = new Schema(
         buyerCity: { type: String },
         buyerCountrySubdivision: { type: String },
         buyerCountryCode: { type: String },
+        buyerLegalRegistrationId: { type: String },
+        buyerLegalRegistrationType: { type: String },
+        buyerLegalRegistrationAuthority: { type: String },
         lineExtensionTotal: { type: Number, required: true },
         taxAmount: { type: Number, required: true },
         totalIncludingTax: { type: Number, required: true },
@@ -165,8 +168,9 @@ const invoiceSubmissionSchema = new Schema<InvoiceSubmissionDocument>(
     { timestamps: true }
 );
 
+// Each Aigentrix company of an organization numbers its own documents.
 invoiceSubmissionSchema.index(
-    { organizationId: 1, documentId: 1 },
+    { organizationId: 1, companyId: 1, documentId: 1 },
     { unique: true },
 );
 

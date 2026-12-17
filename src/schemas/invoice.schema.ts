@@ -141,6 +141,9 @@ const buildSellerBuyerPayload = (invoice: Record<string, unknown>) => {
         buyerCity: getMappedPartyFieldValue(invoice, "buyerCity", "party", "City"),
         buyerCountrySubdivision: getMappedPartyFieldValue(invoice, "buyerCountrySubdivision", "party", "CountrySubdivision"),
         buyerCountryCode: getMappedPartyFieldValue(invoice, "buyerCountryCode", "party", "CountryCode"),
+        buyerLegalRegistrationId: getMappedPartyFieldValue(invoice, "buyerLegalRegistrationId", "party", "LegalRegistrationId"),
+        buyerLegalRegistrationType: getMappedPartyFieldValue(invoice, "buyerLegalRegistrationType", "party", "LegalRegistrationType"),
+        buyerLegalRegistrationAuthority: getMappedPartyFieldValue(invoice, "buyerLegalRegistrationAuthority", "party", "LegalRegistrationAuthority"),
     };
 };
 
@@ -176,18 +179,69 @@ const normalizeInvoicePayload = (payload: unknown) => {
     };
 };
 
-const emirateSubdivisionByCity: Record<string, string> = {
+// ibr-128-ae: an AE address must carry one of these country subdivision codes.
+const uaeEmirateCodes: readonly string[] = ["AUH", "DXB", "SHJ", "UAQ", "FUJ", "AJM", "RAK"];
+
+const emirateSubdivisionByName: Record<string, string> = {
     "abu dhabi": "AUH",
+    "al ain": "AUH",
     dubai: "DXB",
     sharjah: "SHJ",
+    "khor fakkan": "SHJ",
     "umm al quwain": "UAQ",
     fujairah: "FUJ",
     ajman: "AJM",
     "ras al khaimah": "RAK",
 };
 
-const getEmirateSubdivision = (city: string): string | undefined => {
-    return emirateSubdivisionByCity[city.trim().toLowerCase()];
+const normalizePlaceName = (value: string): string => value
+    .toLowerCase()
+    .replace(/[^a-z]+/g, " ")
+    .replace(/\b(uae|united arab emirates)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/** Accepts an emirate code ("dxb") or an emirate/city name ("Dubai, UAE") and returns the code. */
+const getEmirateSubdivision = (value: string | undefined): string | undefined => {
+    const trimmedValue = value?.trim();
+
+    if (!trimmedValue) {
+        return undefined;
+    }
+
+    const code = trimmedValue.toUpperCase();
+    return uaeEmirateCodes.includes(code) ? code : emirateSubdivisionByName[normalizePlaceName(trimmedValue)];
+};
+
+const isUaeCountry = (countryCode: string | undefined): boolean => countryCode?.trim().toUpperCase() === "AE";
+
+/**
+ * Normalizes an AE subdivision to its emirate code, deriving it from the city when it is not sent.
+ * An unrecognized AE value is kept as sent so validation can report it.
+ */
+const resolveCountrySubdivision = (
+    subdivision: string | undefined,
+    city: string | undefined,
+    countryCode: string | undefined,
+): string | undefined => {
+    const sentSubdivision = subdivision?.trim();
+
+    if (sentSubdivision) {
+        return isUaeCountry(countryCode) ? getEmirateSubdivision(sentSubdivision) ?? sentSubdivision : sentSubdivision;
+    }
+
+    return getEmirateSubdivision(city);
+};
+
+// BTAE-16 buyer legal registration types: trade licence, Emirates ID, passport, cabinet decision.
+const buyerLegalRegistrationTypes = ["TL", "EID", "PAS", "CD"] as const;
+
+// Predefined PINT-AE endpoints (buyer not onboarded / export buyer) that skip the buyer legal registration rules.
+const predefinedBuyerEndpoints: readonly string[] = ["9900000098", "9900000099"];
+
+const isPredefinedBuyerEndpoint = (customerParticipantId: string): boolean => {
+    const endpointId = customerParticipantId.trim().replace(/^0235:/, "");
+    return predefinedBuyerEndpoints.includes(endpointId);
 };
 
 const uaeRegisteredBuyerFields = [
@@ -230,6 +284,9 @@ const invoiceSubmissionPayloadSchema = z.object({
     buyerCity: z.string().trim().optional(),
     buyerCountrySubdivision: z.string().optional(),
     buyerCountryCode: z.string().trim().optional(),
+    buyerLegalRegistrationId: z.string().trim().optional(),
+    buyerLegalRegistrationType: z.string().trim().toUpperCase().optional(),
+    buyerLegalRegistrationAuthority: z.string().trim().optional(),
     lineExtensionTotal: z.coerce.number().nonnegative(),
     taxAmount: z.coerce.number().nonnegative(),
     totalIncludingTax: z.coerce.number().nonnegative(),
@@ -243,27 +300,94 @@ const invoiceSubmissionPayloadSchema = z.object({
     taxSubtotals: z.array(taxSubtotalSchema).optional(),
     lines: z.array(invoiceLineSchema).min(1, "At least one invoice line is required"),
 }).superRefine((invoice, context) => {
-    if (invoice.buyerVatRegistered !== true) {
-        return;
+    const addIssue = (field: string, message: string) => {
+        context.addIssue({ code: "custom", path: [field], message });
+    };
+
+    if (invoice.buyerVatRegistered === true) {
+        uaeRegisteredBuyerFields.forEach((field) => {
+            if (!invoice[field]) {
+                addIssue(field, `${field} is required for UAE VAT-registered buyers`);
+            }
+        });
     }
 
-    uaeRegisteredBuyerFields.forEach((field) => {
-        if (!invoice[field]) {
-            context.addIssue({
-                code: "custom",
-                path: [field],
-                message: `${field} is required for UAE VAT-registered buyers`,
-            });
+    // The checks below mirror Aigentrix's PINT-AE schematron rules for the buyer, so an invoice
+    // that would be rejected there fails here with the field that needs fixing.
+    if (!invoice.buyerAddressLine1) {
+        addIssue("buyerAddressLine1", "buyerAddressLine1 is required (ibr-144-ae)");
+    }
+
+    if (!invoice.buyerCity) {
+        addIssue("buyerCity", "buyerCity is required (ibr-144-ae)");
+    }
+
+    const buyerCountrySubdivision = resolveCountrySubdivision(
+        invoice.buyerCountrySubdivision,
+        invoice.buyerCity,
+        invoice.buyerCountryCode,
+    );
+
+    if (!buyerCountrySubdivision) {
+        addIssue(
+            "buyerCountrySubdivision",
+            "buyerCountrySubdivision is required: send an emirate code or a UAE city in buyerCity (ibr-144-ae)",
+        );
+    } else if (isUaeCountry(invoice.buyerCountryCode) && !uaeEmirateCodes.includes(buyerCountrySubdivision)) {
+        addIssue(
+            "buyerCountrySubdivision",
+            `buyerCountrySubdivision must be one of ${uaeEmirateCodes.join(", ")} when buyerCountryCode is AE (ibr-128-ae)`,
+        );
+    }
+
+    // Aigentrix never treats customerParticipantId as a "1XXXXXXXXX" endpoint, so the endpoint
+    // exemptions in ibr-135/149/183 do not apply: confirmed against Aigentrix validation.
+    if (invoice.transactionTypeFlags?.export !== true && !invoice.buyerVatTrn) {
+        addIssue("buyerVatTrn", "buyerVatTrn is required unless the invoice is an export (ibr-135-ae)");
+    }
+
+    if (invoice.customerParticipantId && !isPredefinedBuyerEndpoint(invoice.customerParticipantId)) {
+        if (!invoice.buyerLegalRegistrationId) {
+            addIssue(
+                "buyerLegalRegistrationId",
+                "buyerLegalRegistrationId (trade licence, Emirates ID, passport or cabinet decision number) is required (ibr-149-ae)",
+            );
         }
-    });
+
+        const buyerLegalRegistrationType = invoice.buyerLegalRegistrationType;
+        if (!buyerLegalRegistrationType) {
+            addIssue("buyerLegalRegistrationType", "buyerLegalRegistrationType is required (ibr-180-ae)");
+        } else if (!(buyerLegalRegistrationTypes as readonly string[]).includes(buyerLegalRegistrationType)) {
+            addIssue(
+                "buyerLegalRegistrationType",
+                `buyerLegalRegistrationType must be one of ${buyerLegalRegistrationTypes.join(", ")} (ibr-183-ae)`,
+            );
+        } else if (buyerLegalRegistrationType === "TL" && !invoice.buyerLegalRegistrationAuthority) {
+            addIssue(
+                "buyerLegalRegistrationAuthority",
+                "buyerLegalRegistrationAuthority is required when buyerLegalRegistrationType is TL (ibr-101-ae)",
+            );
+        }
+    }
 }).transform(({ buyerVatRegistered: _buyerVatRegistered, ...invoice }) => ({
     ...invoice,
     transactionTypeCode: buildTransactionTypeCode(invoice.transactionTypeFlags),
     ...(invoice.creditNoteReasonCode ? {} : { payments: invoice.payments ?? [{ paymentMeansCode: "30" }] }),
+    buyerVatTrn: invoice.buyerVatTrn || undefined,
+    buyerLegalRegistrationId: invoice.buyerLegalRegistrationId || undefined,
+    buyerLegalRegistrationType: invoice.buyerLegalRegistrationType || undefined,
+    buyerLegalRegistrationAuthority: invoice.buyerLegalRegistrationAuthority || undefined,
     buyerRegisteredName: invoice.buyerRegisteredName?.trim() || invoice.buyerName,
-    sellerCountrySubdivision: invoice.sellerCountrySubdivision ?? getEmirateSubdivision(invoice.sellerCity),
-    buyerCountrySubdivision: invoice.buyerCountrySubdivision
-        ?? (invoice.buyerCity ? getEmirateSubdivision(invoice.buyerCity) : undefined),
+    sellerCountrySubdivision: resolveCountrySubdivision(
+        invoice.sellerCountrySubdivision,
+        invoice.sellerCity,
+        invoice.sellerCountryCode,
+    ),
+    buyerCountrySubdivision: resolveCountrySubdivision(
+        invoice.buyerCountrySubdivision,
+        invoice.buyerCity,
+        invoice.buyerCountryCode,
+    ),
 }));
 
 export const invoiceSubmissionSchema = z.preprocess(

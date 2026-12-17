@@ -147,7 +147,8 @@ const extractProviderUuid = (providerResponse: unknown): string | undefined => {
     for (const candidate of candidates) {
         if (typeof candidate !== "object" || candidate === null) continue;
         const record = candidate as Record<string, unknown>;
-        const uuid = [record.uuid, record.UUID, record.documentUuid]
+        // Aigentrix returns it as invoiceUuid (uuid comes back null).
+        const uuid = [record.invoiceUuid, record.uuid, record.UUID, record.documentUuid]
             .find((value) => typeof value === "string" && uuidPattern.test(value.trim()));
         if (typeof uuid === "string") return uuid.trim();
     }
@@ -168,6 +169,7 @@ const resolvePrecedingInvoices = async (
 
     const originals = await InvoiceSubmissionModel.find({
         organizationId: payload.organizationId,
+        companyId: payload.companyId,
         documentId: { $in: references.map((reference) => reference.invoiceNumber) },
         status: "SUBMITTED",
     }).select("documentId providerDocumentId payload.issueDate").lean<LeanInvoiceSubmission[]>();
@@ -496,8 +498,10 @@ export const createInvoiceSubmission = async (
                 ? reconcileSaleInvoicePayload(parsedPayload)
                 : { ...parsedPayload, taxSubtotals: buildTaxSubtotals(parsedPayload.lines) },
         );
+        // Companies of one organization share its Aigentrix API key but number their own documents.
         const existingSubmission = await InvoiceSubmissionModel.findOne({
             organizationId: reconciledPayload.organizationId,
+            companyId: reconciledPayload.companyId,
             documentId: reconciledPayload.documentId,
         });
 

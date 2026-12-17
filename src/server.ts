@@ -1,6 +1,7 @@
 import connectDB from './config/db.js';
 import { env } from './config/env.js';
 import app from './app.js';
+import { migrateIndexes } from './config/indexes.js';
 import { isErpTokenAuthConfigured, loadErpTokenKey } from './middleware/erp-auth.js';
 
 const PORT = env.PORT;
@@ -9,6 +10,7 @@ const PORT = env.PORT;
 const startServer = async () => {
     try {
         await connectDB();
+        await migrateIndexes();
         // Parsed up front so a malformed ERP_TOKEN_PUBLIC_KEY stops startup instead of every request.
         await loadErpTokenKey();
         app.listen(PORT, () => {

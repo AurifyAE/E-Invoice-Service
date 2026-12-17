@@ -114,18 +114,64 @@ const normalizeInvoicePayload = (payload: unknown) => {
     };
 };
 
-const emirateSubdivisionByCity: Record<string, string> = {
+// ibr-128-ae: an AE address must carry one of these country subdivision codes.
+const uaeEmirateCodes: readonly string[] = ["AUH", "DXB", "SHJ", "UAQ", "FUJ", "AJM", "RAK"];
+
+const emirateSubdivisionByName: Record<string, string> = {
     "abu dhabi": "AUH",
+    "al ain": "AUH",
     dubai: "DXB",
     sharjah: "SHJ",
+    "khor fakkan": "SHJ",
     "umm al quwain": "UAQ",
     fujairah: "FUJ",
     ajman: "AJM",
     "ras al khaimah": "RAK",
 };
 
-const getEmirateSubdivision = (city: string): string | undefined => {
-    return emirateSubdivisionByCity[city.trim().toLowerCase()];
+const normalizePlaceName = (value: string): string => value
+    .toLowerCase()
+    .replace(/[^a-z]+/g, " ")
+    .replace(/\b(uae|united arab emirates)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/** Accepts an emirate code ("dxb") or an emirate/city name ("Dubai, UAE") and returns the code. */
+const getEmirateSubdivision = (value: string | undefined): string | undefined => {
+    const trimmedValue = value?.trim();
+
+    if (!trimmedValue) {
+        return undefined;
+    }
+
+    const code = trimmedValue.toUpperCase();
+    return uaeEmirateCodes.includes(code) ? code : emirateSubdivisionByName[normalizePlaceName(trimmedValue)];
+};
+
+const isUaeCountry = (countryCode: string | undefined): boolean => countryCode?.trim().toUpperCase() === "AE";
+
+/**
+ * Normalizes an AE subdivision to its emirate code, deriving it from the city when it is not sent.
+ * An unrecognized AE value is kept as sent so validation can report it.
+ */
+const resolveCountrySubdivision = (
+    subdivision: string | undefined,
+    city: string | undefined,
+    countryCode: string | undefined,
+): string | undefined => {
+    const sentSubdivision = subdivision?.trim();
+
+    if (sentSubdivision) {
+        return isUaeCountry(countryCode) ? getEmirateSubdivision(sentSubdivision) ?? sentSubdivision : sentSubdivision;
+    }
+
+    return getEmirateSubdivision(city);
+};
+
+// ibr-135-ae is skipped when the buyer endpoint (customerParticipantId) is a UAE TIN, "0235:1XXXXXXXXX".
+const hasUaeTinEndpoint = (customerParticipantId: string | undefined): boolean => {
+    const [scheme, endpointId] = customerParticipantId?.trim().split(":") ?? [];
+    return scheme === "0235" && /^1\d{9}$/.test(endpointId ?? "");
 };
 
 const uaeRegisteredBuyerFields = [
@@ -143,6 +189,10 @@ const invoiceSubmissionPayloadSchema = z.object({
     supplierParticipantId: z.string().min(1, "supplierParticipantId is required"),
     customerParticipantId: z.string().trim().optional(),
     buyerVatRegistered: z.boolean().optional(),
+    transactionTypeFlags: z.object({
+        freeZone: z.boolean().optional(),
+        export: z.boolean().optional(),
+    }).optional(),
     invoiceRef: z.string().optional(),
     documentId: z.string().min(1, "documentId is required"),
     status: z.string().min(1, "status is required"),
@@ -175,26 +225,68 @@ const invoiceSubmissionPayloadSchema = z.object({
     payments: z.array(paymentSchema).optional(),
     lines: z.array(invoiceLineSchema).min(1, "At least one invoice line is required"),
 }).superRefine((invoice, context) => {
-    if (invoice.buyerVatRegistered !== true) {
-        return;
+    const addIssue = (field: string, message: string) => {
+        context.addIssue({ code: "custom", path: [field], message });
+    };
+
+    if (invoice.buyerVatRegistered === true) {
+        uaeRegisteredBuyerFields.forEach((field) => {
+            if (!invoice[field]) {
+                addIssue(field, `${field} is required for UAE VAT-registered buyers`);
+            }
+        });
     }
 
-    uaeRegisteredBuyerFields.forEach((field) => {
-        if (!invoice[field]) {
-            context.addIssue({
-                code: "custom",
-                path: [field],
-                message: `${field} is required for UAE VAT-registered buyers`,
-            });
-        }
-    });
-}).transform(({ buyerVatRegistered: _buyerVatRegistered, ...invoice }) => ({
+    // The checks below mirror Aigentrix's PINT-AE schematron rules for the buyer, so an invoice
+    // that would be rejected there fails here with the field that needs fixing.
+    if (!invoice.buyerAddressLine1) {
+        addIssue("buyerAddressLine1", "buyerAddressLine1 is required (ibr-144-ae)");
+    }
+
+    if (!invoice.buyerCity) {
+        addIssue("buyerCity", "buyerCity is required (ibr-144-ae)");
+    }
+
+    const buyerCountrySubdivision = resolveCountrySubdivision(
+        invoice.buyerCountrySubdivision,
+        invoice.buyerCity,
+        invoice.buyerCountryCode,
+    );
+
+    if (!buyerCountrySubdivision) {
+        addIssue(
+            "buyerCountrySubdivision",
+            "buyerCountrySubdivision is required: send an emirate code or a UAE city in buyerCity (ibr-144-ae)",
+        );
+    } else if (isUaeCountry(invoice.buyerCountryCode) && !uaeEmirateCodes.includes(buyerCountrySubdivision)) {
+        addIssue(
+            "buyerCountrySubdivision",
+            `buyerCountrySubdivision must be one of ${uaeEmirateCodes.join(", ")} when buyerCountryCode is AE (ibr-128-ae)`,
+        );
+    }
+
+    if (
+        invoice.transactionTypeFlags?.export !== true
+        && !invoice.buyerVatTrn
+        && !hasUaeTinEndpoint(invoice.customerParticipantId)
+    ) {
+        addIssue("buyerVatTrn", "buyerVatTrn is required unless the invoice is an export (ibr-135-ae)");
+    }
+}).transform(({ buyerVatRegistered: _buyerVatRegistered, transactionTypeFlags: _transactionTypeFlags, ...invoice }) => ({
     ...invoice,
     ...(invoice.creditNoteReasonCode ? {} : { payments: invoice.payments ?? [{ paymentMeansCode: "30" }] }),
+    buyerVatTrn: invoice.buyerVatTrn || undefined,
     buyerRegisteredName: invoice.buyerRegisteredName?.trim() || invoice.buyerName,
-    sellerCountrySubdivision: invoice.sellerCountrySubdivision ?? getEmirateSubdivision(invoice.sellerCity),
-    buyerCountrySubdivision: invoice.buyerCountrySubdivision
-        ?? (invoice.buyerCity ? getEmirateSubdivision(invoice.buyerCity) : undefined),
+    sellerCountrySubdivision: resolveCountrySubdivision(
+        invoice.sellerCountrySubdivision,
+        invoice.sellerCity,
+        invoice.sellerCountryCode,
+    ),
+    buyerCountrySubdivision: resolveCountrySubdivision(
+        invoice.buyerCountrySubdivision,
+        invoice.buyerCity,
+        invoice.buyerCountryCode,
+    ),
 }));
 
 export const invoiceSubmissionSchema = z.preprocess(

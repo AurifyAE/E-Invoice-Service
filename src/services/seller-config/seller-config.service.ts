@@ -88,6 +88,25 @@ export const createSellerConfig = async (payload: unknown): Promise<SellerConfig
             return getValidationErrorResponse(error);
         }
 
+        // A unique index refused the row: the configuration was saved already, or an
+        // index left over from an older model (see src/scripts/sync-seller-config-indexes.ts).
+        if ((error as { code?: number })?.code === 11000) {
+            const fields = Object.keys((error as { keyPattern?: Record<string, unknown> }).keyPattern ?? {});
+            return {
+                statusCode: 409,
+                body: {
+                    success: false,
+                    error: {
+                        code: "SELLER_CONFIG_ALREADY_EXISTS",
+                        message: fields.includes("sellerVatTrn") && fields.includes("organizationId")
+                            ? "Seller configuration already exists for sellerVatTrn"
+                            : `A seller configuration with this ${fields.join(", ") || "value"} already exists.`,
+                        fields,
+                    },
+                },
+            };
+        }
+
         return {
             statusCode: 500,
             body: {

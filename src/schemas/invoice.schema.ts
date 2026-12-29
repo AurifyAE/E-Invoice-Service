@@ -31,6 +31,22 @@ export const invoiceLineSchema = z.object({
             message: "vatExemptReasonCode is required when taxCategory is E",
         });
     }
+    // Aigentrix rejects a reverse-charge item without its type of goods (BTAE-09, ibr-166-ae)
+    // or its GTIN (IBT-157, ibr-174-ae), so refuse it here with the field to fix.
+    if (line.taxCategory === "AE" && !line.rcmGoodsTypeCode) {
+        context.addIssue({
+            code: "custom",
+            path: ["rcmGoodsTypeCode"],
+            message: "rcmGoodsTypeCode is required when taxCategory is AE (ibr-166-ae)",
+        });
+    }
+    if (line.taxCategory === "AE" && !line.itemStandardId) {
+        context.addIssue({
+            code: "custom",
+            path: ["itemStandardId"],
+            message: "itemStandardId (GTIN) is required when taxCategory is AE (ibr-174-ae)",
+        });
+    }
 });
 
 /** VAT breakdown (BG-23), one per category and rate. Computed by this service on submit. */

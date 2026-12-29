@@ -74,10 +74,6 @@ const hasProviderFailure = (data: unknown): boolean => {
     return (data as AigentrixProviderResponse).success === false;
 };
 
-// Predefined PINT AE buyer endpoints (Implementation Guide §6.3).
-const BUYER_NOT_ONBOARDED_ENDPOINT = "9900000098";
-const EXPORT_BUYER_WITHOUT_PEPPOL_ID_ENDPOINT = "9900000099";
-
 const EXTENDED_HEADER_FIELDS = [
     "transactionTypeFlags",
     "transactionTypeCode",
@@ -135,6 +131,7 @@ export const buildAigentrixInvoiceRequestBody = (
     sendExtendedFields: boolean = env.AIGENTRIX_SEND_EXTENDED_FIELDS,
 ): AigentrixRequestBody => {
     const isCreditNote = payload.invoiceTypeCode === env.AIGENTRIX_INVOICE_CREDITNOTE_CODE;
+    const isExport = payload.transactionTypeFlags?.export === true;
     const requestBody: AigentrixRequestBody = { ...payload };
 
     delete requestBody.organizationId;
@@ -142,9 +139,15 @@ export const buildAigentrixInvoiceRequestBody = (
     requestBody.invoiceTypeCode = payload.invoiceTypeCode;
     requestBody.status = env.AIGENTRIX_INVOICE_STATUS;
     // ibr-154-ae: BTAE-02 is always the eight-position code; a bare 0 no longer passes.
+    // The export position is sent either way: the export buyer endpoint needs it.
     requestBody.invoiceTransactionType = sendExtendedFields
         ? payload.transactionTypeCode
-        : buildTransactionTypeCode();
+        : buildTransactionTypeCode({ export: isExport });
+
+    // An export buyer not registered on Peppol gets the default export participant ID.
+    if (isExport && !payload.customerParticipantId?.trim()) {
+        requestBody.customerParticipantId = env.AIGENTRIX_EXPORT_BUYER_PARTICIPANT_ID;
+    }
 
     if (isCreditNote) {
         delete requestBody.payments;
@@ -165,11 +168,10 @@ export const buildAigentrixInvoiceRequestBody = (
         return requestBody;
     }
 
-    // The buyer endpoint is never omitted: fall back to the predefined endpoint.
-    if (!payload.customerParticipantId?.trim()) {
-        requestBody.customerParticipantId = payload.transactionTypeFlags?.export
-            ? EXPORT_BUYER_WITHOUT_PEPPOL_ID_ENDPOINT
-            : BUYER_NOT_ONBOARDED_ENDPOINT;
+    // The buyer participant ID is never omitted: fall back to the predefined PINT AE
+    // endpoint for a buyer not onboarded on Peppol (Implementation Guide §6.3).
+    if (!requestBody.customerParticipantId?.trim()) {
+        requestBody.customerParticipantId = env.AIGENTRIX_NOT_ONBOARDED_BUYER_PARTICIPANT_ID;
     }
 
     return requestBody;

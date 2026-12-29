@@ -304,8 +304,14 @@ const invoiceSubmissionPayloadSchema = z.object({
         context.addIssue({ code: "custom", path: [field], message });
     };
 
+    // An export buyer without a participant ID gets AIGENTRIX_EXPORT_BUYER_PARTICIPANT_ID when the
+    // invoice is sent, and an export needs no buyer TRN (ibr-135-ae).
+    const isExport = invoice.transactionTypeFlags?.export === true;
+    const exportOptionalBuyerFields: readonly string[] = ["customerParticipantId", "buyerVatTrn"];
+
     if (invoice.buyerVatRegistered === true) {
         uaeRegisteredBuyerFields.forEach((field) => {
+            if (isExport && exportOptionalBuyerFields.includes(field)) return;
             if (!invoice[field]) {
                 addIssue(field, `${field} is required for UAE VAT-registered buyers`);
             }

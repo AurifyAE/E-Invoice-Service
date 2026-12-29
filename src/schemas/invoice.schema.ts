@@ -236,14 +236,6 @@ const resolveCountrySubdivision = (
 // BTAE-16 buyer legal registration types: trade licence, Emirates ID, passport, cabinet decision.
 const buyerLegalRegistrationTypes = ["TL", "EID", "PAS", "CD"] as const;
 
-// Predefined PINT-AE endpoints (buyer not onboarded / export buyer) that skip the buyer legal registration rules.
-const predefinedBuyerEndpoints: readonly string[] = ["9900000098", "9900000099"];
-
-const isPredefinedBuyerEndpoint = (customerParticipantId: string): boolean => {
-    const endpointId = customerParticipantId.trim().replace(/^0235:/, "");
-    return predefinedBuyerEndpoints.includes(endpointId);
-};
-
 const uaeRegisteredBuyerFields = [
     "buyerName",
     "buyerVatTrn",
@@ -287,6 +279,11 @@ const invoiceSubmissionPayloadSchema = z.object({
     buyerLegalRegistrationId: z.string().trim().optional(),
     buyerLegalRegistrationType: z.string().trim().toUpperCase().optional(),
     buyerLegalRegistrationAuthority: z.string().trim().optional(),
+    // Deliver-to address (IBG-13), kept apart from the buyer address. Aigentrix field names.
+    deliveryAddressLine1: z.string().trim().optional(),
+    deliveryCity: z.string().trim().optional(),
+    deliveryCountrySubdivision: z.string().trim().optional(),
+    deliveryCountryCode: z.string().trim().toUpperCase().optional(),
     lineExtensionTotal: z.coerce.number().nonnegative(),
     taxAmount: z.coerce.number().nonnegative(),
     totalIncludingTax: z.coerce.number().nonnegative(),
@@ -347,12 +344,18 @@ const invoiceSubmissionPayloadSchema = z.object({
     }
 
     // Aigentrix never treats customerParticipantId as a "1XXXXXXXXX" endpoint, so the endpoint
-    // exemptions in ibr-135/149/183 do not apply: confirmed against Aigentrix validation.
+    // exemptions in ibr-135/183 do not apply: confirmed against Aigentrix validation.
     if (invoice.transactionTypeFlags?.export !== true && !invoice.buyerVatTrn) {
         addIssue("buyerVatTrn", "buyerVatTrn is required unless the invoice is an export (ibr-135-ae)");
     }
 
-    if (invoice.customerParticipantId && !isPredefinedBuyerEndpoint(invoice.customerParticipantId)) {
+    // ibr-149-ae exempts only a bare "1XXXXXXXXX" / "9XXXXXXXXX" EndpointID. Aigentrix puts
+    // customerParticipantId into EndpointID as sent ("0235:…"), so no endpoint we send is exempt,
+    // the predefined 0235:9900000098/99 included. An export always carries an endpoint: the
+    // default export participant ID is added when the buyer has none.
+    const sendsBuyerEndpoint = Boolean(invoice.customerParticipantId) || isExport;
+
+    if (sendsBuyerEndpoint) {
         if (!invoice.buyerLegalRegistrationId) {
             addIssue(
                 "buyerLegalRegistrationId",
@@ -375,6 +378,27 @@ const invoiceSubmissionPayloadSchema = z.object({
             );
         }
     }
+
+    const hasDeliveryAddress = Boolean(
+        invoice.deliveryAddressLine1 || invoice.deliveryCity || invoice.deliveryCountrySubdivision,
+    );
+    if (hasDeliveryAddress && !invoice.deliveryCountryCode) {
+        addIssue("deliveryCountryCode", "deliveryCountryCode is required with a delivery address");
+    }
+
+    // ibr-152-ae: an export not delivered in AE (a missing country counts as not AE) needs the
+    // deliver-to street, city and subdivision. The buyer address is never used in their place.
+    if (isExport && !isUaeCountry(invoice.deliveryCountryCode)) {
+        const deliveryFields = ["deliveryAddressLine1", "deliveryCity", "deliveryCountrySubdivision"] as const;
+        deliveryFields.forEach((field) => {
+            if (!invoice[field]) {
+                addIssue(
+                    field,
+                    `${field} is required for an export unless deliveryCountryCode is AE (ibr-152-ae)`,
+                );
+            }
+        });
+    }
 }).transform(({ buyerVatRegistered: _buyerVatRegistered, ...invoice }) => ({
     ...invoice,
     transactionTypeCode: buildTransactionTypeCode(invoice.transactionTypeFlags),
@@ -384,6 +408,12 @@ const invoiceSubmissionPayloadSchema = z.object({
     buyerLegalRegistrationType: invoice.buyerLegalRegistrationType || undefined,
     buyerLegalRegistrationAuthority: invoice.buyerLegalRegistrationAuthority || undefined,
     buyerRegisteredName: invoice.buyerRegisteredName?.trim() || invoice.buyerName,
+    deliveryAddressLine1: invoice.deliveryAddressLine1 || undefined,
+    deliveryCity: invoice.deliveryCity || undefined,
+    deliveryCountrySubdivision: (isUaeCountry(invoice.deliveryCountryCode)
+        ? getEmirateSubdivision(invoice.deliveryCountrySubdivision)
+        : undefined) ?? (invoice.deliveryCountrySubdivision || undefined),
+    deliveryCountryCode: invoice.deliveryCountryCode || undefined,
     sellerCountrySubdivision: resolveCountrySubdivision(
         invoice.sellerCountrySubdivision,
         invoice.sellerCity,

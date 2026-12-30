@@ -8,6 +8,9 @@ const envSchema = z.object({
     PORT: z.coerce.number().int().positive().default(6060),
     TYPE_INBOUND: z.literal('INBOUND').default('INBOUND'),
     CORS_ORIGIN: z.string().min(1, 'CORS_ORIGIN is required').default('http://localhost:5173'),
+    // Comma-separated base domains; the domain and all its subdomains are allowed
+    // (e.g. "bullionpro.net" allows https://whiteclassic.bullionpro.net).
+    CORS_ALLOWED_DOMAINS: z.string().default(''),
     MONGODB_URI: z.string().min(1, 'MONGODB_URI is required'),
     AIGENTRIX_BASE_URL: z.string().min(1, 'AIGENTRIX_BASE_URL is required'),
     AIGENTRIX_INVOICE_TYPE_CODE: z.string().min(1, 'AIGENTRIX_INVOICE_TYPE_CODE is required'),

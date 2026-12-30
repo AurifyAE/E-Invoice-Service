@@ -1,12 +1,16 @@
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
+import { createCorsOriginChecker } from './config/cors.js';
 import { env } from './config/env.js';
 import { requestLogger } from './middleware/request-logger.js';
 import routes from './routes/index.js';
 
 const app = express();
-const corsOrigins = env.CORS_ORIGIN.split(',').map((origin) => origin.trim().replace(/\/$/, ''));
+const isAllowedOrigin = createCorsOriginChecker({
+    origins: env.CORS_ORIGIN,
+    domains: env.CORS_ALLOWED_DOMAINS,
+});
 
 app.disable('x-powered-by');
 app.use(helmet({
@@ -19,7 +23,8 @@ app.use(helmet({
     },
 }));
 app.use(cors({
-    origin: corsOrigins,
+    // A refused origin gets no CORS headers, so the browser blocks the response.
+    origin: (origin, callback) => callback(null, isAllowedOrigin(origin)),
 }));
 app.use(requestLogger);
 app.use(express.json());

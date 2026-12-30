@@ -303,7 +303,7 @@ const getAigentrixOptionsForSeller = async (
     }).select("+apiKey").lean();
     const apiKey = sellerConfig?.apiKey?.trim();
 
-    return apiKey ? { apiKey } : null;
+    return apiKey ? { apiKey, companyId: sellerConfig?.companyId } : null;
 };
 
 const getApiKeyNotConfiguredResponse = (): ServiceResponse => ({
@@ -486,7 +486,7 @@ export const createInvoiceSubmission = async (
             return getApiKeyNotConfiguredResponse();
         }
 
-        const aigentrixOptions = { apiKey };
+        const aigentrixOptions = { apiKey, companyId: sellerConfig.companyId };
         const parsedPayload = invoiceSubmissionSchema.parse(buildInvoicePayload(payload, sellerConfig));
         const transactionType = getSubmissionTransactionType(payload);
         // Round once, at document level, for every document type: debit notes are tax
@@ -709,7 +709,7 @@ export const getInvoiceDashboard = async (
         const [submissions, entryDatas, inboundSummary] = await Promise.all([
             InvoiceSubmissionModel.find(submissionFilter).sort({ updatedAt: -1 }).lean<LeanInvoiceSubmission[]>(),
             EntryDataModel.find(entryDataFilter).sort({ updatedAt: -1 }).lean<LeanEntryData[]>(),
-            getInboundInvoiceSummary(sellerConfig.companyId, startDate, endDate, { apiKey: sellerConfig.apiKey }),
+            getInboundInvoiceSummary(sellerConfig.companyId, startDate, endDate, { apiKey: sellerConfig.apiKey, companyId: sellerConfig.companyId }),
         ]);
 
         const successfulDocumentIds = new Set(
@@ -904,7 +904,7 @@ export const getInboundInvoices = async (
             parsedSearchString,
             page - 1,
             perPage,
-            { apiKey: sellerConfig.apiKey },
+            { apiKey: sellerConfig.apiKey, companyId: sellerConfig.companyId },
         );
         return {
             statusCode: 200,

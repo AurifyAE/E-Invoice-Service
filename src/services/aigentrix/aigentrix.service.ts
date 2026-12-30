@@ -10,7 +10,13 @@ export interface AigentrixResult {
 
 export interface AigentrixRequestOptions {
     apiKey?: string;
+    companyId?: number;
 }
+
+type ResolvedAigentrixRequestOptions = {
+    apiKey: string;
+    companyId?: number;
+};
 
 type AigentrixValidationResponse = {
     failedCount?: number;
@@ -45,13 +51,16 @@ const getRequiredApiKey = (value: string | undefined): string => {
 
 export const resolveAigentrixRequestOptions = (
     options: AigentrixRequestOptions = {},
-): Required<AigentrixRequestOptions> => ({
+): ResolvedAigentrixRequestOptions => ({
     apiKey: getRequiredApiKey(options.apiKey),
+    companyId: options.companyId,
 });
 
-const getAigentrixHeaders = (options: Required<AigentrixRequestOptions>): Record<string, string> => ({
+// A global Aigentrix API key is refused (400 companyId.required) unless the request names the company.
+const getAigentrixHeaders = (options: ResolvedAigentrixRequestOptions): Record<string, string> => ({
     "Content-Type": "application/json",
     "X-API-KEY": options.apiKey,
+    ...(options.companyId ? { "X-Company-Id": String(options.companyId) } : {}),
 });
 
 const hasValidationFailure = (data: unknown): boolean => {
